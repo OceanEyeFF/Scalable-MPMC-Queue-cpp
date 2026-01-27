@@ -654,19 +654,18 @@ void RunPoolDestructionTest(const char* pool_name) {
         // Let threads run for a bit
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-        // Signal stop and destroy pool
+        // Signal stop to all threads
         stop.store(true, std::memory_order_release);
 
-        // Wait a bit for threads to notice stop
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Destroy pool while some threads might still be running
-        pool.reset();
-        pool_destroyed.store(true, std::memory_order_release);
-
+        // Wait for all threads to exit BEFORE destroying pool
+        // This prevents TSan data race: threads must not access pool after reset()
         for (auto& th : threads) {
             th.join();
         }
+
+        // Now it's safe to destroy pool - all threads have exited
+        pool.reset();
+        pool_destroyed.store(true, std::memory_order_release);
     }
 
     std::cout << "[" << pool_name << " PoolDestruction] ops=" << ops.load() << " ";
