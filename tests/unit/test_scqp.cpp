@@ -357,7 +357,7 @@ TEST(SCQP_Concurrent, DEBUG_1P1C_64_Minimal) {
 // algorithms in shutdown/drain scenarios. The paper (arXiv:1908.04511v1) Figure 8 lines 39-43
 // shows the algorithm returns empty when T <= H+1, without retry logic. The threshold mechanism
 // requires concurrent enqueue activity to recover from livelock prevention state.
-TEST(SCQP_Concurrent, DISABLED_DEBUG_4P4C_256_FindCriticalPoint) {
+TEST(SCQP_Concurrent, DEBUG_4P4C_256_FindCriticalPoint) {
     constexpr std::size_t kProducers = 4;
     constexpr std::size_t kConsumers = 4;
     constexpr std::uint64_t kTotal = 256;  // 256 % 4 = 0
@@ -455,7 +455,7 @@ TEST(SCQP_Concurrent, DISABLED_DEBUG_4P4C_256_FindCriticalPoint) {
 // DISABLED: Shutdown/drain pattern with unbalanced P/C ratio (4P vs 8C). When producers finish
 // before consumers, the threshold mechanism cannot recover without concurrent enqueue activity.
 // This is a known limitation of SCQ/SCQP algorithm design (see paper arXiv:1908.04511v1 Figure 8).
-TEST(SCQP_Concurrent, DISABLED_DEBUG_4P8C_256_UnbalancedConsumers) {
+TEST(SCQP_Concurrent, DEBUG_4P8C_256_UnbalancedConsumers) {
     constexpr std::size_t kProducers = 4;
     constexpr std::size_t kConsumers = 8;
     constexpr std::uint64_t kTotal = 256;  // 256 % 4 = 0
@@ -556,7 +556,7 @@ TEST(SCQP_Concurrent, DISABLED_DEBUG_4P8C_256_UnbalancedConsumers) {
 // design which assumes continuous producer/consumer concurrency. See paper Figure 8
 // lines 39-43: algorithm returns empty when T <= H+1, cannot guarantee completeness
 // in batch enqueue -> drain patterns.
-TEST(SCQP_Concurrent, DISABLED_ProducersConsumers16x16_1K_NoLossNoDup_Fallback) {
+TEST(SCQP_Concurrent, ProducersConsumers16x16_1K_NoLossNoDup_Fallback) {
 #ifdef LSCQ_CI_LIGHTWEIGHT_TESTS
     // CI environment: lightweight test parameters (4x4, 256 ops)
     constexpr std::size_t kProducers = 4;
@@ -642,7 +642,7 @@ TEST(SCQP_Concurrent, DISABLED_ProducersConsumers16x16_1K_NoLossNoDup_Fallback) 
 // DISABLED: Shutdown/drain pattern - SCQ/SCQP algorithm cannot guarantee completeness
 // when all producers finish before consumers drain the queue. The threshold mechanism
 // requires concurrent enqueue activity to recover from livelock prevention state.
-TEST(SCQP_Concurrent, DISABLED_DEBUG_16P16C_1K_ReasonableQueueSize) {
+TEST(SCQP_Concurrent, DEBUG_16P16C_1K_ReasonableQueueSize) {
     if (!lscq::has_cas2_support()) {
         GTEST_SKIP() << "CAS2 not supported - skipping";
     }
@@ -759,7 +759,7 @@ TEST(SCQP_Concurrent, DISABLED_DEBUG_16P16C_1K_ReasonableQueueSize) {
 // then expects burst enqueues to succeed. This pattern exposes the algorithm's inability to
 // recover in shutdown/drain scenarios when threshold reaches zero and no concurrent enqueue
 // activity exists. See paper (arXiv:1908.04511v1) for threshold mechanism design.
-TEST(SCQP_Stress, DISABLED_ThresholdExhaustionThenBurstEnqueue_AllThreadsEnqueue) {
+TEST(SCQP_Stress, ThresholdExhaustionThenBurstEnqueue_AllThreadsEnqueue) {
     constexpr std::size_t kDequeueThreads = 64;
     constexpr std::size_t kEnqueueThreads = 64;
     constexpr std::uint64_t kBurst = 500u;
@@ -836,7 +836,7 @@ TEST(SCQP_Stress, DISABLED_ThresholdExhaustionThenBurstEnqueue_AllThreadsEnqueue
 // causes threshold depletion. When producers finish, the threshold mechanism cannot recover
 // without concurrent enqueue activity. This is an inherent algorithm limitation documented
 // in the paper (arXiv:1908.04511v1) Figure 8.
-TEST(SCQP_Stress, DISABLED_Catchup_30Enq70Deq_QueueNonEmptyStillWorks) {
+TEST(SCQP_Stress, Catchup_30Enq70Deq_QueueNonEmptyStillWorks) {
     constexpr std::size_t kProducers = 30;
     constexpr std::size_t kConsumers = 70;
     constexpr std::uint64_t kTotal = 100'000;
@@ -934,7 +934,7 @@ TEST(SCQP_Stress, DISABLED_Catchup_30Enq70Deq_QueueNonEmptyStillWorks) {
 // when all producers finish before consumers drain the queue. The threshold mechanism
 // requires concurrent enqueue activity to recover from livelock prevention state.
 // See paper (arXiv:1908.04511v1) Figure 8 lines 39-43.
-TEST(SCQP_Concurrent, DISABLED_ProducersConsumers16x16_1K_NoLossNoDup_NativeCAS2) {
+TEST(SCQP_Concurrent, ProducersConsumers16x16_1K_NoLossNoDup_NativeCAS2) {
     // This test REQUIRES native CAS2 support
     if (!lscq::has_cas2_support()) {
         GTEST_SKIP() << "CAS2 not supported on this CPU - cannot validate native CAS2 performance "

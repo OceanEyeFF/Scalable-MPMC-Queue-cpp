@@ -154,7 +154,7 @@ TEST(SCQ_EdgeCases, EnqueueSpinsWhenQueueIsFullUntilADequeueFreesSpace) {
 // when all producers finish before consumers drain the queue. The threshold mechanism
 // requires concurrent enqueue activity to recover from livelock prevention state.
 // See paper (arXiv:1908.04511v1) Figure 6 for SCQ algorithm details.
-TEST(SCQ_Concurrent, DISABLED_ProducersConsumers16x16_1M_NoLossNoDup_Conservative) {
+TEST(SCQ_Concurrent, ProducersConsumers16x16_1M_NoLossNoDup_Conservative) {
 #ifdef LSCQ_CI_LIGHTWEIGHT_TESTS
     // CI environment: lightweight test parameters (4x4, 1K ops)
     constexpr std::size_t kProducers = 4;
@@ -235,7 +235,7 @@ TEST(SCQ_Concurrent, DISABLED_ProducersConsumers16x16_1M_NoLossNoDup_Conservativ
 // then expects burst enqueues to succeed. This pattern exposes the algorithm's inability to
 // recover in shutdown/drain scenarios when threshold reaches zero and no concurrent enqueue
 // activity exists. See paper (arXiv:1908.04511v1) Figure 6 for SCQ threshold mechanism.
-TEST(SCQ_Stress, DISABLED_ThresholdExhaustionThenBurstEnqueue_AllThreadsEnqueue) {
+TEST(SCQ_Stress, ThresholdExhaustionThenBurstEnqueue_AllThreadsEnqueue) {
     constexpr std::size_t kDequeueThreads = 64;
     constexpr std::size_t kEnqueueThreads = 64;
     constexpr std::uint64_t kBurst = 500u;
@@ -308,7 +308,7 @@ TEST(SCQ_Stress, DISABLED_ThresholdExhaustionThenBurstEnqueue_AllThreadsEnqueue)
 // DISABLED: Shutdown/drain pattern (30 enqueuers, 70 dequeuers) - SCQ algorithm
 // cannot guarantee completeness when all producers finish before consumers drain.
 // The threshold mechanism requires concurrent enqueue activity for recovery.
-TEST(SCQ_Stress, DISABLED_Catchup_30Enq70Deq_QueueNonEmptyStillWorks) {
+TEST(SCQ_Stress, Catchup_30Enq70Deq_QueueNonEmptyStillWorks) {
     constexpr std::size_t kProducers = 30;
     constexpr std::size_t kConsumers = 70;
     constexpr std::uint64_t kTotal = 100'000;
