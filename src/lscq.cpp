@@ -107,24 +107,39 @@ bool LSCQ<T>::enqueue(T* ptr) {
         return false;
     }
 
-    constexpr int MAX_RETRIES = 16;  // Increased for high-contention scenarios
-    for (int retry = 0; retry < MAX_RETRIES; ++retry) {
+    // ByteDance pattern with yield for finalized waiting
+    while (true) {
         Node* tail = tail_.load(std::memory_order_acquire);
 
-        // 1. Try to enqueue to the tail node's SCQP
+        // ByteDance pattern: first check if next exists, help advance tail if so
+        Node* next = tail->next.load(std::memory_order_acquire);
+        if (next != nullptr) {
+            // Help move tail->next into tail
+            tail_.compare_exchange_strong(tail, next, std::memory_order_acq_rel,
+                                          std::memory_order_acquire);
+            continue;
+        }
+
+        // 1. Check if already finalized - if so, yield and retry
+        if (tail->finalized.load(std::memory_order_acquire)) {
+            std::this_thread::yield();
+            continue;
+        }
+
+        // 2. Try to enqueue to the tail node's SCQP
         if (tail->scqp.enqueue(ptr)) {
             return true;
         }
 
-        // 2. SCQP is full, execute Finalize mechanism
+        // 3. SCQP is full, execute Finalize mechanism
         bool expected_finalized = false;
         if (tail->finalized.compare_exchange_strong(
                 expected_finalized, true, std::memory_order_acq_rel, std::memory_order_acquire)) {
-            // 2.1 Create a new node
+            // 3.1 Create a new node
             Node* new_node = pool_.Get();
             prepare_node_for_use<T>(new_node, scqsize_);
 
-            // 2.2 Link to tail->next
+            // 3.2 Link to tail->next
             Node* expected_next = nullptr;
             if (!tail->next.compare_exchange_strong(expected_next, new_node,
                                                     std::memory_order_acq_rel,
@@ -134,19 +149,15 @@ bool LSCQ<T>::enqueue(T* ptr) {
             }
         }
 
-        // 3. Advance tail_ pointer
-        Node* next = tail->next.load(std::memory_order_acquire);
+        // 4. Check if next is set now and help advance
+        next = tail->next.load(std::memory_order_acquire);
         if (next != nullptr) {
+            // Help move tail->next into tail
             tail_.compare_exchange_strong(tail, next, std::memory_order_acq_rel,
                                           std::memory_order_acquire);
-        } else {
-            // next not set yet, yield to allow the finalizing thread to complete
-            std::this_thread::yield();
         }
+        // Continue loop
     }
-
-    // Maximum retries reached (should theoretically never happen)
-    return false;
 }
 
 template <class T>
@@ -162,10 +173,7 @@ T* LSCQ<T>::dequeue() {
         return nullptr;
     }
 
-    // Maximum retries to prevent infinite wait when finalized but next not yet linked
-    constexpr int MAX_WAIT_RETRIES = 1024;
-    int wait_retries = 0;
-
+    // ByteDance pattern with threshold recovery for single-node case
     while (true) {
         Node* head = head_.load(std::memory_order_acquire);
 
@@ -175,60 +183,42 @@ T* LSCQ<T>::dequeue() {
             return result;
         }
 
-        // 2. dequeue() returned nullptr - check next and finalized status
+        // 2. cq does not have enough entries - check next
         Node* next = head->next.load(std::memory_order_acquire);
-        bool is_finalized = head->finalized.load(std::memory_order_acquire);
-
-        // 3. Only return nullptr if truly empty: not finalized AND no next node
-        if (!is_finalized && next == nullptr) {
-            // Single node, not finalized, queue is truly empty
-            return nullptr;
-        }
-
-        // 4. Otherwise (finalized OR has next), retry dequeue to handle threshold false negatives
-        constexpr int MAX_SCQP_RETRIES = 3;
-        for (int retry = 0; retry < MAX_SCQP_RETRIES; ++retry) {
-            std::this_thread::yield();  // Allow enqueue to reset threshold
-            T* retry_result = head->scqp.dequeue();
-            if (retry_result != nullptr) {
-                return retry_result;
-            }
-        }
-
-        // 5. If node is finalized, verify empty and advance head
-        if (is_finalized) {
-            // Multiple retries failed - verify SCQP is truly empty before advancing
-            if (!head->scqp.is_empty()) {
-                // SCQP still has elements, continue retrying
-                std::this_thread::yield();
-                continue;
-            }
-
-            // SCQP is empty and finalized, safe to advance head
-            if (next == nullptr) {
-                // finalized but next not set yet, yield to allow enqueue thread to complete
-                if (++wait_retries > MAX_WAIT_RETRIES) {
-                    // Safety valve: avoid infinite wait, return nullptr and let caller retry
-                    return nullptr;
+        if (next == nullptr) {
+            // No next node - but threshold may be exhausted (false negative)
+            // Reset threshold and retry a few times before returning empty
+            for (int retry = 0; retry < 3; ++retry) {
+                head->scqp.reset_threshold();
+                result = head->scqp.dequeue();
+                if (result != nullptr) {
+                    return result;
                 }
-                std::this_thread::yield();
-                continue;
+                // Check if next was added during retry
+                next = head->next.load(std::memory_order_acquire);
+                if (next != nullptr) {
+                    break;  // Exit retry loop, continue main loop
+                }
             }
-
-            // Reset wait counter when we successfully find next
-            wait_retries = 0;
-
-            // Advance head_ pointer
-            if (head_.compare_exchange_strong(head, next, std::memory_order_acq_rel,
-                                              std::memory_order_acquire)) {
-                // Successfully advanced head, return the old node to the pool
-                pool_.Put(head);
+            if (next == nullptr) {
+                // Still no next node after retries - queue is truly empty
+                return nullptr;
             }
-        } else {
-            // 6. Not finalized but has next (unusual state) or retry failed
-            // Continue retrying instead of returning nullptr
-            std::this_thread::yield();
-            continue;
+        }
+
+        // 3. cq.next is not empty, subsequent entries will be inserted into cq.next.
+        //    Reset threshold and retry one more time (ByteDance key insight!)
+        head->scqp.reset_threshold();
+        result = head->scqp.dequeue();
+        if (result != nullptr) {
+            return result;
+        }
+
+        // 4. Advance head to next node
+        if (head_.compare_exchange_strong(head, next, std::memory_order_acq_rel,
+                                          std::memory_order_acquire)) {
+            // Successfully advanced head, return the old node to the pool
+            pool_.Put(head);
         }
     }
 }

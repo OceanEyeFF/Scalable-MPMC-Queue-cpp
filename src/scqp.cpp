@@ -267,22 +267,10 @@ bool SCQP<T>::enqueue_ptr(T* ptr) {
 template <class T>
 T* SCQP<T>::dequeue_ptr() {
     const std::uint64_t scqsize = static_cast<std::uint64_t>(scqsize_);
-    const std::int64_t threshold_reset = static_cast<std::int64_t>((scqsize << 1u) - 1u);
 
+    // Fast path: threshold < 0 means queue appears empty (ByteDance pattern)
     if (LSCQ_UNLIKELY(threshold_.load(std::memory_order_acquire) < 0)) {
-        // Threshold exhausted - check if queue is truly empty before returning nullptr.
-        // This handles the case where producers have completed but queue still has elements.
-        const std::uint64_t head_now = head_.load(std::memory_order_acquire);
-        const std::uint64_t tail_now = tail_.load(std::memory_order_acquire);
-
-        // If tail > head, queue is not empty - reset threshold and continue.
-        if (tail_now > head_now) {
-            threshold_.store(threshold_reset, std::memory_order_release);
-            // Fall through to normal dequeue logic
-        } else {
-            // Queue appears empty or threshold legitimately exhausted
-            return nullptr;
-        }
+        return nullptr;
     }
 
     while (true) {
@@ -290,34 +278,29 @@ T* SCQP<T>::dequeue_ptr() {
         const std::uint64_t cycle_h = h / scqsize;
         const std::size_t j = cache_remap(static_cast<std::size_t>(h & bottom_));
 
-        // Safety limit for inner loop to prevent livelock
-        constexpr int MAX_INNER_RETRIES = 1024;
-        int inner_retries = 0;
-
         while (true) {
             const EntryP ent = entryp_load<T>(&entries_p_[j]);
             const std::uint64_t cycle_e = unpack_cycle(ent.cycle_flags);
 
             if (LSCQ_LIKELY(cycle_e == cycle_h)) {
-                // Check ptr first - if nullptr, no value to dequeue regardless of is_safe
+                // Same cycle - try to dequeue
                 T* value = ent.ptr;
                 if (value == nullptr) {
-                    break;
+                    break;  // Slot is empty
                 }
 
                 if (LSCQ_UNLIKELY(!unpack_is_safe(ent.cycle_flags))) {
-                    // Safety valve: prevent infinite spin when is_safe is false
-                    if (++inner_retries > MAX_INNER_RETRIES) {
-                        break;
-                    }
+                    // Not safe yet, retry within this slot
                     continue;
                 }
 
+                // Successfully dequeue: clear the pointer
                 (void)detail::atomic_exchange_ptr(&entries_p_[j].ptr, static_cast<T*>(nullptr));
                 deq_success_.fetch_add(1, std::memory_order_relaxed);
                 return value;
             }
 
+            // Cycle mismatch - update entry state
             EntryP desired{pack_cycle_flags(cycle_e, false), ent.ptr};
             if (ent.ptr == nullptr) {
                 desired =
@@ -327,46 +310,24 @@ T* SCQP<T>::dequeue_ptr() {
             if (cycle_less(cycle_e, cycle_h)) {
                 EntryP expected = ent;
                 if (!cas2p<T>(&entries_p_[j], expected, desired)) {
-                    continue;
+                    continue;  // CAS failed, retry
                 }
             }
             break;
         }
 
+        // Check if queue is near-empty (ByteDance pattern: T <= H+1)
         const std::uint64_t t = tail_.load(std::memory_order_acquire);
         if (LSCQ_UNLIKELY(t <= h + 1)) {
-            const std::int64_t prev = threshold_.fetch_sub(1, std::memory_order_acq_rel);
-            const std::int64_t next = prev - 1;
-            if (next <= 0) {
-                const std::uint64_t head_now = head_.load(std::memory_order_acquire);
-                const std::uint64_t tail_now = tail_.load(std::memory_order_acquire);
-
-                // Queue appears empty or severely lagging - call fixState if needed
-                if (head_now > tail_now && (head_now - tail_now) > scqsize) {
-                    fixState();
-                    threshold_.store(threshold_reset, std::memory_order_release);
-                }
-            }
+            // Queue appears empty - fixstate and decrement threshold
+            // Pass h+1 as originalHead (ByteDance pattern)
+            fixState(h + 1);
+            threshold_.fetch_sub(1, std::memory_order_acq_rel);
             return nullptr;
         }
 
-        const std::int64_t prev = threshold_.fetch_sub(1, std::memory_order_acq_rel);
-        const std::int64_t next = prev - 1;
-        if (LSCQ_UNLIKELY(next <= 0)) {
-            const std::uint64_t head_now = head_.load(std::memory_order_acquire);
-            const std::uint64_t tail_now = tail_.load(std::memory_order_acquire);
-
-            // If queue is not empty (tail > head), reset threshold and retry
-            if (tail_now > head_now) {
-                threshold_.store(threshold_reset, std::memory_order_release);
-                continue;  // Retry dequeue
-            }
-
-            // Queue appears empty or severely lagging - call fixState if needed
-            if (head_now > tail_now && (head_now - tail_now) > scqsize) {
-                fixState();
-                threshold_.store(threshold_reset, std::memory_order_release);
-            }
+        // Decrement threshold and check if exhausted
+        if (LSCQ_UNLIKELY(threshold_.fetch_sub(1, std::memory_order_acq_rel) - 1 <= 0)) {
             return nullptr;
         }
     }
@@ -426,22 +387,10 @@ bool SCQP<T>::enqueue_index(T* ptr) {
 template <class T>
 T* SCQP<T>::dequeue_index() {
     const std::uint64_t scqsize = static_cast<std::uint64_t>(scqsize_);
-    const std::int64_t threshold_reset = static_cast<std::int64_t>((scqsize << 1u) - 1u);
 
+    // Fast path: threshold < 0 means queue appears empty (ByteDance pattern)
     if (LSCQ_UNLIKELY(threshold_.load(std::memory_order_acquire) < 0)) {
-        // Threshold exhausted - check if queue is truly empty before returning nullptr.
-        // This handles the case where producers have completed but queue still has elements.
-        const std::uint64_t head_now = head_.load(std::memory_order_acquire);
-        const std::uint64_t tail_now = tail_.load(std::memory_order_acquire);
-
-        // If tail > head, queue is not empty - reset threshold and continue.
-        if (tail_now > head_now) {
-            threshold_.store(threshold_reset, std::memory_order_release);
-            // Fall through to normal dequeue logic
-        } else {
-            // Queue appears empty or threshold legitimately exhausted
-            return nullptr;
-        }
+        return nullptr;
     }
 
     while (true) {
@@ -449,35 +398,30 @@ T* SCQP<T>::dequeue_index() {
         const std::uint64_t cycle_h = h / scqsize;
         const std::size_t j = cache_remap(static_cast<std::size_t>(h & bottom_));
 
-        // Safety limit for inner loop to prevent livelock
-        constexpr int MAX_INNER_RETRIES = 1024;
-        int inner_retries = 0;
-
         while (true) {
             const Entry ent = detail::entry_load(&entries_i_[j]);
             const std::uint64_t cycle_e = unpack_cycle(ent.cycle_flags);
 
             if (LSCQ_LIKELY(cycle_e == cycle_h)) {
-                // Check index first - if empty, no value to dequeue regardless of is_safe
+                // Same cycle - try to dequeue
                 const std::uint64_t idx = ent.index_or_ptr;
                 if (idx == kEmptyIndex) {
-                    break;
+                    break;  // Slot is empty
                 }
 
                 if (LSCQ_UNLIKELY(!unpack_is_safe(ent.cycle_flags))) {
-                    // Safety valve: prevent infinite spin when is_safe is false
-                    if (++inner_retries > MAX_INNER_RETRIES) {
-                        break;
-                    }
+                    // Not safe yet, retry within this slot
                     continue;
                 }
 
+                // Successfully dequeue: clear the pointer and index
                 T* value = detail::atomic_exchange_ptr(&ptr_array_[idx], static_cast<T*>(nullptr));
                 (void)detail::atomic_exchange_u64(&entries_i_[j].index_or_ptr, kEmptyIndex);
                 deq_success_.fetch_add(1, std::memory_order_relaxed);
                 return value;
             }
 
+            // Cycle mismatch - update entry state
             Entry desired{pack_cycle_flags(cycle_e, false), ent.index_or_ptr};
             if (ent.index_or_ptr == kEmptyIndex) {
                 desired =
@@ -487,63 +431,47 @@ T* SCQP<T>::dequeue_index() {
             if (cycle_less(cycle_e, cycle_h)) {
                 Entry expected = ent;
                 if (!lscq::cas2(&entries_i_[j], expected, desired)) {
-                    continue;
+                    continue;  // CAS failed, retry
                 }
             }
             break;
         }
 
+        // Check if queue is near-empty (ByteDance pattern: T <= H+1)
         const std::uint64_t t = tail_.load(std::memory_order_acquire);
         if (LSCQ_UNLIKELY(t <= h + 1)) {
-            const std::int64_t prev = threshold_.fetch_sub(1, std::memory_order_acq_rel);
-            const std::int64_t next = prev - 1;
-            if (next <= 0) {
-                const std::uint64_t head_now = head_.load(std::memory_order_acquire);
-                const std::uint64_t tail_now = tail_.load(std::memory_order_acquire);
-
-                // Queue appears empty or severely lagging - call fixState if needed
-                if (head_now > tail_now && (head_now - tail_now) > scqsize) {
-                    fixState();
-                    threshold_.store(threshold_reset, std::memory_order_release);
-                }
-            }
+            // Queue appears empty - fixstate and decrement threshold
+            // Pass h+1 as originalHead (ByteDance pattern)
+            fixState(h + 1);
+            threshold_.fetch_sub(1, std::memory_order_acq_rel);
             return nullptr;
         }
 
-        const std::int64_t prev = threshold_.fetch_sub(1, std::memory_order_acq_rel);
-        const std::int64_t next = prev - 1;
-        if (LSCQ_UNLIKELY(next <= 0)) {
-            const std::uint64_t head_now = head_.load(std::memory_order_acquire);
-            const std::uint64_t tail_now = tail_.load(std::memory_order_acquire);
-
-            // If queue is not empty (tail > head), reset threshold and retry
-            if (tail_now > head_now) {
-                threshold_.store(threshold_reset, std::memory_order_release);
-                continue;  // Retry dequeue
-            }
-
-            // Queue appears empty or severely lagging - call fixState if needed
-            if (head_now > tail_now && (head_now - tail_now) > scqsize) {
-                fixState();
-                threshold_.store(threshold_reset, std::memory_order_release);
-            }
+        // Decrement threshold and check if exhausted
+        if (LSCQ_UNLIKELY(threshold_.fetch_sub(1, std::memory_order_acq_rel) - 1 <= 0)) {
             return nullptr;
         }
     }
 }
 
 template <class T>
-void SCQP<T>::fixState() {
-    const std::uint64_t scqsize = static_cast<std::uint64_t>(scqsize_);
-
+void SCQP<T>::fixState(std::uint64_t original_head) {
+    // ByteDance pattern: only the last dequeuer is responsible for fixstate
     while (true) {
-        std::uint64_t h = head_.load(std::memory_order_acquire);
-        std::uint64_t t = tail_.load(std::memory_order_acquire);
-
-        if (h <= t || (h - t) <= scqsize) {
+        const std::uint64_t h = head_.load(std::memory_order_acquire);
+        if (original_head < h) {
+            // Another dequeuer has already advanced head past our position
+            // They will be responsible for fixstate
             return;
         }
 
+        std::uint64_t t = tail_.load(std::memory_order_acquire);
+        if (t >= h) {
+            // Queue is closed or in normal state
+            return;
+        }
+
+        // Try to advance tail to match head
         if (tail_.compare_exchange_weak(t, h, std::memory_order_release,
                                         std::memory_order_relaxed)) {
             return;
@@ -559,26 +487,32 @@ bool SCQP<T>::is_empty() const noexcept {
 }
 
 template <class T>
+void SCQP<T>::reset_threshold() noexcept {
+    const std::uint64_t scqsize = static_cast<std::uint64_t>(scqsize_);
+    const std::int64_t threshold_reset = static_cast<std::int64_t>((scqsize << 1u) - 1u);
+    threshold_.store(threshold_reset, std::memory_order_release);
+}
+
+template <class T>
 bool SCQP<T>::reset_for_reuse() noexcept {
     // Contract: only call when empty and with exclusive access (no concurrent enqueue/dequeue).
+    // If not empty, return false to signal that reconstruction is needed.
+    // This follows ByteDance pattern where nodes may have residual state when recycled.
     if (!is_empty()) {
-        assert(false && "SCQP::reset_for_reuse requires an empty queue with no concurrent users");
         return false;
     }
 
     if (using_fallback_) {
         for (std::size_t i = 0; i < scqsize_; ++i) {
             if (entries_i_[i].index_or_ptr != kEmptyIndex || ptr_array_[i] != nullptr) {
-                assert(false &&
-                       "SCQP::reset_for_reuse requires all slots empty (no residual payloads)");
+                // Residual payloads exist - need reconstruction
                 return false;
             }
         }
     } else {
         for (std::size_t i = 0; i < scqsize_; ++i) {
             if (entries_p_[i].ptr != nullptr) {
-                assert(false &&
-                       "SCQP::reset_for_reuse requires all slots empty (no residual payloads)");
+                // Residual payloads exist - need reconstruction
                 return false;
             }
         }

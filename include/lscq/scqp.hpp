@@ -110,6 +110,16 @@ class SCQP {
     bool is_empty() const noexcept;
 
     /**
+     * @brief Reset the threshold to its initial value.
+     *
+     * This is called by LSCQ when it detects a potential false negative (dequeue returned nullptr
+     * but next node exists). Resetting threshold allows subsequent dequeue attempts to succeed.
+     *
+     * @note This method is thread-safe.
+     */
+    void reset_threshold() noexcept;
+
+    /**
      * @brief Reset the queue to its initial state for object reuse.
      *
      * This operation is intended for scenarios where an SCQP instance is stored in an object pool
@@ -175,7 +185,7 @@ class SCQP {
     bool enqueue_index(T* ptr);
     T* dequeue_index();
 
-    void fixState();
+    void fixState(std::uint64_t original_head);
 };
 
 extern template class SCQP<std::uint64_t>;
